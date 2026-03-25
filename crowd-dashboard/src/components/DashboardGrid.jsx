@@ -10,10 +10,50 @@ const FESTIVALS = [
   { name: 'Christmas & New Year', month: 11 }
 ];
 
-export default function DashboardGrid({ activeAlerts, upcomingEvents }) {
+export default function DashboardGrid({ activeAlerts, liveDetection, latestBroadcast }) {
   const [nextEvent, setNextEvent] = useState({ name: 'Loading...', timeText: '' });
   const [dispatchStatus, setDispatchStatus] = useState(null);
   const [isDispatching, setIsDispatching] = useState(false);
+  const [detectionSource, setDetectionSource] = useState('0');
+  const [detectionRunning, setDetectionRunning] = useState(false);
+  const [isStarting, setIsStarting] = useState(false);
+
+  const handleStartDetection = async () => {
+    setIsStarting(true);
+    try {
+      const res = await fetch(`http://localhost:8000/detection/start?source=${encodeURIComponent(detectionSource)}&confidence=0.35`, {
+        method: 'POST'
+      });
+      const data = await res.json();
+      if (data.status === 'started' || data.status === 'already_running') {
+        setDetectionRunning(true);
+      }
+    } catch(e) {
+      console.error(e);
+      alert("Failed to start detection");
+    } finally {
+      setIsStarting(false);
+    }
+  };
+
+  const handleStopDetection = async () => {
+    try {
+      await fetch('http://localhost:8000/detection/stop', { method: 'POST' });
+      setDetectionRunning(false);
+    } catch(e) {
+      console.error(e);
+    }
+  };
+
+  // Check if detection is already running on mount
+  useEffect(() => {
+    fetch('http://localhost:8000/detection/status')
+      .then(r => r.json())
+      .then(data => {
+        if (data.status === 'running') setDetectionRunning(true);
+      })
+      .catch(() => {});
+  }, []);
 
   const handleDispatch = async () => {
     if (activeAlerts.length === 0) {
@@ -32,7 +72,6 @@ export default function DashboardGrid({ activeAlerts, upcomingEvents }) {
       const data = await res.json();
       setDispatchStatus(data);
       
-      // Keep UI tracker up for 15 seconds to simulate deployment
       setTimeout(() => {
         setDispatchStatus(null);
       }, 15000);
@@ -63,6 +102,14 @@ export default function DashboardGrid({ activeAlerts, upcomingEvents }) {
     setNextEvent({ name: upcoming.name, timeText });
   }, []);
 
+  const densityColor = {
+    'LOW': 'var(--success)',
+    'MEDIUM': 'var(--warning)',
+    'HIGH': '#ff8c00',
+    'CRITICAL': 'var(--danger)',
+    'N/A': 'var(--text-muted)'
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', width: '100%' }}>
       
@@ -70,11 +117,17 @@ export default function DashboardGrid({ activeAlerts, upcomingEvents }) {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '1px', background: 'var(--glass-border)', border: '1px solid var(--glass-border)' }}>
         <div style={{ padding: '1.5rem', background: 'var(--bg-gradient)' }}>
           <label style={{ fontSize: '0.625rem', textTransform: 'uppercase', letterSpacing: '0.2em', color: 'var(--text-muted)', display: 'block', marginBottom: '0.25rem' }}>
-            City-wide Crowd Index
+            YOLO Person Count
           </label>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.5rem' }}>
-            <span style={{ fontSize: '1.875rem', fontFamily: 'Space Grotesk', fontWeight: 'bold', color: 'var(--primary)' }}>74.2</span>
-            <span style={{ fontSize: '0.75rem', color: 'var(--warning)' }}>+2.4%</span>
+            <span style={{ fontSize: '1.875rem', fontFamily: 'Space Grotesk', fontWeight: 'bold', color: 'var(--primary)' }}>
+              {liveDetection ? liveDetection.person_count : '--'}
+            </span>
+            {liveDetection && (
+              <span style={{ fontSize: '0.625rem', color: densityColor[liveDetection.density_level] || 'var(--text-muted)', fontWeight: 'bold' }}>
+                {liveDetection.density_level}
+              </span>
+            )}
           </div>
         </div>
         <div style={{ padding: '1.5rem', background: 'var(--bg-gradient)' }}>
@@ -94,11 +147,13 @@ export default function DashboardGrid({ activeAlerts, upcomingEvents }) {
         </div>
         <div style={{ padding: '1.5rem', background: 'var(--bg-gradient)' }}>
           <label style={{ fontSize: '0.625rem', textTransform: 'uppercase', letterSpacing: '0.2em', color: 'var(--text-muted)', display: 'block', marginBottom: '0.25rem' }}>
-            Hotspots Identified
+            Detection FPS
           </label>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.5rem' }}>
-            <span style={{ fontSize: '1.875rem', fontFamily: 'Space Grotesk', fontWeight: 'bold', color: 'var(--warning)' }}>14</span>
-            <span style={{ fontSize: '0.625rem', color: 'var(--text-muted)' }}>Sectors</span>
+            <span style={{ fontSize: '1.875rem', fontFamily: 'Space Grotesk', fontWeight: 'bold', color: 'var(--warning)' }}>
+              {liveDetection ? liveDetection.fps : '--'}
+            </span>
+            <span style={{ fontSize: '0.625rem', color: 'var(--text-muted)' }}>FPS</span>
           </div>
         </div>
         <div style={{ padding: '1.5rem', background: 'var(--bg-gradient)' }}>
@@ -112,61 +167,208 @@ export default function DashboardGrid({ activeAlerts, upcomingEvents }) {
         </div>
       </div>
 
-      {/* Main Grid Layout for Feeds/Analytics */}
+      {/* Main Grid Layout */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(12, 1fr)', gap: '1.5rem' }}>
         
-        {/* Left Col: Analytics */}
-        <div style={{ gridColumn: 'span 4', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+        {/* Left Col: YOLO Detection Control + Live Feed */}
+        <div style={{ gridColumn: 'span 5', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
           
-          <div className="glass-card" style={{ padding: '1.5rem' }}>
-            <h3 style={{ fontSize: '0.75rem', fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: '0.1em', color: 'var(--text-main)', marginBottom: '1rem' }}>Sector Analysis</h3>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              
-              {activeAlerts.length > 0 ? activeAlerts.slice(0, 3).map((alert, idx) => {
-                const isCritical = alert.crowd_density > 80000;
-                const color = isCritical ? 'var(--danger)' : 'var(--warning)';
-                const label = isCritical ? 'Critical' : 'Elevated';
-                const percentage = isCritical ? '92%' : '65%';
-                
-                return (
-                  <div key={idx} style={{ padding: '1rem', background: 'var(--surface-highest)', borderLeft: `2px solid ${color}` }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                      <span style={{ fontSize: '0.875rem', fontFamily: 'Space Grotesk', fontWeight: 500 }}>{alert.location}</span>
-                      <span style={{ fontSize: '0.625rem', fontWeight: 'bold', color: color, textTransform: 'uppercase' }}>{label}</span>
-                    </div>
-                    <div style={{ width: '100%', background: 'rgba(0,0,0,0.3)', height: '4px', marginBottom: '0.5rem' }}>
-                      <div style={{ background: color, width: percentage, height: '100%' }}></div>
-                    </div>
-                    <span style={{ fontSize: '0.625rem', color: 'var(--text-muted)' }}>Est. Density: {alert.crowd_density}</span>
-                  </div>
-                );
-              }) : (
-                <div style={{ padding: '1rem', background: 'var(--surface-highest)', borderLeft: '2px solid var(--success)' }}>
-                  <span style={{ fontSize: '0.875rem', fontFamily: 'Space Grotesk', color: 'var(--success)' }}>All Sectors Nominal</span>
+          {/* Detection Controls */}
+          <div className="glass-card" style={{ padding: '1.5rem', border: '1px solid rgba(0,218,243,0.3)' }}>
+            <h3 style={{ fontSize: '0.75rem', fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: '0.1em', color: 'var(--primary)', marginBottom: '1rem' }}>
+              🎯 YOLO Crowd Detection
+            </h3>
+
+            <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem' }}>
+              <input 
+                type="text"
+                value={detectionSource}
+                onChange={(e) => setDetectionSource(e.target.value)}
+                placeholder="0 = Webcam, or video path..."
+                disabled={detectionRunning}
+                style={{
+                  flex: 1, padding: '0.5rem 0.75rem', background: 'rgba(0,0,0,0.3)',
+                  border: '1px solid var(--outline-variant)', color: 'var(--text-main)',
+                  fontFamily: 'monospace', fontSize: '0.75rem', outline: 'none'
+                }}
+              />
+            </div>
+            
+            <div style={{ display: 'flex', gap: '0.5rem' }}>
+              {!detectionRunning ? (
+                <button 
+                  onClick={handleStartDetection}
+                  disabled={isStarting}
+                  style={{
+                    flex: 1, padding: '0.6rem', background: 'var(--success)', color: 'white',
+                    border: 'none', fontFamily: 'Space Grotesk', fontWeight: 'bold',
+                    fontSize: '0.7rem', textTransform: 'uppercase', cursor: 'pointer',
+                    opacity: isStarting ? 0.6 : 1
+                  }}
+                >
+                  {isStarting ? '⏳ Initializing YOLO...' : '▶ Start Detection'}
+                </button>
+              ) : (
+                <button 
+                  onClick={handleStopDetection}
+                  style={{
+                    flex: 1, padding: '0.6rem', background: 'var(--danger)', color: 'white',
+                    border: 'none', fontFamily: 'Space Grotesk', fontWeight: 'bold',
+                    fontSize: '0.7rem', textTransform: 'uppercase', cursor: 'pointer'
+                  }}
+                >
+                  ⏹ Stop Detection
+                </button>
+              )}
+            </div>
+
+            <div style={{ marginTop: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <span style={{
+                width: 8, height: 8, borderRadius: '50%',
+                background: detectionRunning ? 'var(--success)' : 'var(--text-muted)',
+                display: 'inline-block',
+                animation: detectionRunning ? 'pulse 1.5s infinite' : 'none'
+              }}></span>
+              <span style={{ fontSize: '0.625rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                {detectionRunning ? 'YOLO Active — Processing Frames' : 'Detection Offline'}
+              </span>
+            </div>
+          </div>
+          
+          {/* Live YOLO Video Feed */}
+          <div className="glass-card" style={{ padding: '0', overflow: 'hidden' }}>
+            <div style={{ padding: '0.75rem 1rem', borderBottom: '1px solid var(--glass-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h3 style={{ fontSize: '0.75rem', fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: '0.1em', color: 'var(--text-main)', margin: 0 }}>
+                📹 Live YOLO Feed
+              </h3>
+              {detectionRunning && (
+                <span style={{ fontSize: '0.5rem', background: 'rgba(239,68,68,0.2)', color: '#ef4444', padding: '2px 6px', borderRadius: '99px', fontWeight: 'bold', animation: 'pulse 1.5s infinite' }}>
+                  ● REC
+                </span>
+              )}
+            </div>
+            <div style={{ 
+              aspectRatio: '16/9', background: '#000', 
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              position: 'relative'
+            }}>
+              {detectionRunning ? (
+                <img 
+                  src="http://localhost:8000/detection/video-feed"
+                  alt="YOLO Live Feed"
+                  style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                />
+              ) : (
+                <div style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
+                  <p style={{ fontSize: '2rem', marginBottom: '0.5rem' }}>📷</p>
+                  <p style={{ fontSize: '0.75rem' }}>Start detection to view live feed</p>
+                  <p style={{ fontSize: '0.625rem', color: 'var(--outline-variant)', marginTop: '0.25rem' }}>
+                    Use "0" for webcam or paste a video file path
+                  </p>
                 </div>
               )}
-
             </div>
           </div>
         </div>
 
-        {/* Middle Col: Alert Feed (Replaces static map) */}
-        <div style={{ gridColumn: 'span 4' }}>
-          <div className="glass-card" style={{ height: '100%', background: activeAlerts.length > 0 ? 'var(--danger-glass)' : 'var(--glass-bg)', borderColor: activeAlerts.length > 0 ? 'var(--danger)' : 'var(--glass-border)' }}>
-            <h3 style={{ fontSize: '0.75rem', fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: '0.1em', color: activeAlerts.length > 0 ? '#ffb4ab' : 'var(--text-main)' }}>
-               ⚡ Live Surge Alerts
+        {/* Middle Col: Density-Based Alert Feed */}
+        <div style={{ gridColumn: 'span 3' }}>
+          <div className="glass-card" style={{ height: '100%', overflow: 'auto', maxHeight: '500px', background: activeAlerts.length > 0 ? 'var(--danger-glass)' : 'var(--glass-bg)', borderColor: activeAlerts.length > 0 ? 'var(--danger)' : 'var(--glass-border)' }}>
+            <h3 style={{ fontSize: '0.75rem', fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: '0.1em', color: activeAlerts.length > 0 ? '#ffb4ab' : 'var(--text-main)', position: 'sticky', top: 0, background: 'inherit', paddingBottom: '0.5rem', zIndex: 1 }}>
+               ⚡ Density-Based Alerts
             </h3>
             
+            {/* Current status bar */}
+            {liveDetection && (
+              <div style={{
+                padding: '0.5rem 0.75rem',
+                marginBottom: '0.75rem',
+                background: `${densityColor[liveDetection.density_level]}15`,
+                border: `1px solid ${densityColor[liveDetection.density_level]}40`,
+                borderRadius: '4px',
+                display: 'flex', alignItems: 'center', gap: '0.5rem'
+              }}>
+                <span style={{
+                  width: 10, height: 10, borderRadius: '50%',
+                  background: densityColor[liveDetection.density_level],
+                  display: 'inline-block',
+                  animation: liveDetection.density_level !== 'LOW' ? 'pulse 1.5s infinite' : 'none'
+                }}></span>
+                <span style={{ fontSize: '0.625rem', fontWeight: 'bold', color: densityColor[liveDetection.density_level], textTransform: 'uppercase' }}>
+                  {liveDetection.status_message || liveDetection.density_level}
+                </span>
+              </div>
+            )}
+            
             {activeAlerts.length > 0 ? (
-              <ul style={{ paddingLeft: '1.5rem', marginTop: '1rem', color: '#ffb4ab' }}>
-                {activeAlerts.map((alert, idx) => (
-                  <li key={idx} style={{ marginBottom: '0.75rem', borderBottom: '1px solid rgba(255,255,255,0.1)', paddingBottom: '0.5rem' }}>
-                    <strong style={{ fontFamily: 'Space Grotesk' }}>{alert.location}</strong><br/>
-                    <span style={{ fontSize: '0.875rem' }}>{alert.message}</span><br/>
-                    <span style={{ fontSize: '0.75rem', color: '#ffdad2' }}>Est. Density: {alert.crowd_density}</span>
-                  </li>
-                ))}
-              </ul>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '0.5rem' }}>
+                {activeAlerts.map((alert, idx) => {
+                  const severityColors = {
+                    'critical': { bg: 'rgba(239,68,68,0.15)', border: '#ef4444', text: '#fca5a5', badge: '#ef4444' },
+                    'high': { bg: 'rgba(255,140,0,0.15)', border: '#ff8c00', text: '#ffd699', badge: '#ff8c00' },
+                    'moderate': { bg: 'rgba(234,179,8,0.15)', border: '#eab308', text: '#fde68a', badge: '#eab308' },
+                    'normal': { bg: 'rgba(16,185,129,0.12)', border: '#10b981', text: '#6ee7b7', badge: '#10b981' },
+                    'resolved': { bg: 'rgba(16,185,129,0.15)', border: '#10b981', text: '#6ee7b7', badge: '#10b981' }
+                  };
+                  const colors = severityColors[alert.severity] || severityColors['normal'];
+                  
+                  return (
+                    <div key={idx} style={{
+                      padding: '0.75rem',
+                      background: colors.bg,
+                      borderLeft: `3px solid ${colors.border}`,
+                      borderRadius: '0 4px 4px 0',
+                    }}>
+                      {/* Header: Location + Severity Badge */}
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem' }}>
+                        <strong style={{ fontFamily: 'Space Grotesk', fontSize: '0.8rem', color: 'var(--text-main)' }}>
+                          {alert.location}
+                        </strong>
+                        <span style={{
+                          fontSize: '0.5rem', fontWeight: 'bold', textTransform: 'uppercase',
+                          padding: '2px 6px', borderRadius: '99px',
+                          background: `${colors.badge}25`, color: colors.badge,
+                          letterSpacing: '0.05em'
+                        }}>
+                          {alert.severity === 'resolved' ? '✅ RESOLVED' : 
+                           alert.density_level || alert.severity?.toUpperCase()}
+                        </span>
+                      </div>
+                      
+                      {/* Message */}
+                      <p style={{ fontSize: '0.7rem', color: colors.text, margin: '0 0 0.35rem 0', lineHeight: 1.4 }}>
+                        {alert.message}
+                      </p>
+                      
+                      {/* Transition badge */}
+                      {alert.transition && (
+                        <div style={{ fontSize: '0.6rem', color: 'var(--text-muted)', marginBottom: '0.35rem' }}>
+                          Density: <span style={{ color: colors.badge, fontWeight: 'bold' }}>{alert.transition}</span>
+                        </div>
+                      )}
+                      
+                      {/* Person count */}
+                      <div style={{ fontSize: '0.625rem', color: 'var(--text-muted)', marginBottom: '0.35rem' }}>
+                        👥 {alert.real_count || alert.crowd_density} persons detected
+                      </div>
+                      
+                      {/* Recommended Actions */}
+                      {alert.recommended_actions && alert.recommended_actions.length > 0 && (
+                        <div style={{ marginTop: '0.35rem', borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '0.35rem' }}>
+                          <span style={{ fontSize: '0.55rem', textTransform: 'uppercase', color: 'var(--text-muted)', letterSpacing: '0.1em' }}>
+                            Recommended Actions:
+                          </span>
+                          {alert.recommended_actions.slice(0, 3).map((action, i) => (
+                            <div key={i} style={{ fontSize: '0.6rem', color: colors.text, marginTop: '2px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                              <span style={{ color: colors.badge }}>▸</span> {action}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             ) : (
               <div style={{ height: '80%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                 <p className="text-muted">No anomalous surges. All sectors clear.</p>
@@ -175,64 +377,87 @@ export default function DashboardGrid({ activeAlerts, upcomingEvents }) {
           </div>
         </div>
 
-        {/* Right Col: Rapid Response & CCTV */}
+        {/* Right Col: Rapid Response + Density Meter */}
         <div style={{ gridColumn: 'span 4', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
           
-          <div className="glass-card" style={{ padding: '1.5rem', border: '1px solid rgba(0,218,243,0.3)', position: 'relative', overflow: 'hidden' }}>
-            <div style={{ position: 'absolute', top: 0, left: 0, width: '2rem', height: '2px', background: 'var(--primary)' }}></div>
-            <h3 style={{ fontSize: '0.75rem', fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: '0.1em', color: 'var(--primary)', marginBottom: '1rem' }}>Rapid Response</h3>
+          {/* Live Density Gauge */}
+          <div className="glass-card" style={{ padding: '1.5rem' }}>
+            <h3 style={{ fontSize: '0.75rem', fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: '0.1em', color: 'var(--text-main)', marginBottom: '1rem' }}>
+              Crowd Density Gauge
+            </h3>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+              {/* Density bar */}
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.25rem' }}>
+                  <span style={{ fontSize: '0.625rem', color: 'var(--text-muted)' }}>LOW</span>
+                  <span style={{ fontSize: '0.625rem', color: 'var(--text-muted)' }}>CRITICAL</span>
+                </div>
+                <div style={{ width: '100%', background: 'rgba(0,0,0,0.3)', height: '12px', borderRadius: '6px', overflow: 'hidden' }}>
+                  <div style={{
+                    height: '100%',
+                    borderRadius: '6px',
+                    transition: 'width 0.5s ease, background 0.5s ease',
+                    width: liveDetection ? 
+                      (liveDetection.density_level === 'CRITICAL' ? '100%' :
+                       liveDetection.density_level === 'HIGH' ? '75%' :
+                       liveDetection.density_level === 'MEDIUM' ? '50%' : '20%') : '0%',
+                    background: liveDetection ? 
+                      (densityColor[liveDetection.density_level] || 'var(--text-muted)') : 'transparent'
+                  }}></div>
+                </div>
+              </div>
               
-              {dispatchStatus ? (
-                 <div style={{ background: 'rgba(16, 185, 129, 0.1)', padding: '1rem', border: '1px solid var(--success)', borderRadius: '8px' }}>
-                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--success)', marginBottom: '0.5rem' }}>
-                     <span style={{ fontSize: '1.2rem', fontWeight: 'bold' }}>✓</span>
-                     <strong style={{ fontFamily: 'Space Grotesk', letterSpacing: '0.05em' }}>{dispatchStatus.team_id} EN ROUTE</strong>
-                   </div>
-                   <p style={{ margin: 0, fontSize: '0.75rem', color: 'var(--text-main)' }}>Target: <span style={{color:'var(--primary)'}}>{dispatchStatus.destination}</span></p>
-                   <p style={{ margin: '4px 0 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>ETA: {dispatchStatus.eta_mins} MIN (From {dispatchStatus.origin_base})</p>
-                   <p style={{ margin: '4px 0 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>Operations: {dispatchStatus.personnel_count} QRT Officers</p>
-                 </div>
-              ) : (
-                 <>
-                   <button style={{ padding: '0.75rem', background: 'rgba(0,0,0,0.3)', color: 'var(--text-muted)', fontFamily: 'Space Grotesk', fontWeight: 'bold', fontSize: '0.75rem', textTransform: 'uppercase', border: '1px solid var(--outline-variant)', cursor: 'not-allowed' }}>
-                     Deploy PA System (Offline)
-                   </button>
-                   <button 
-                     onClick={handleDispatch}
-                     disabled={isDispatching}
-                     style={{ padding: '0.75rem', background: 'var(--danger)', color: 'white', border: 'none', borderRadius: '4px', fontFamily: 'Space Grotesk', fontWeight: 'bold', fontSize: '0.75rem', textTransform: 'uppercase', cursor: 'pointer', transition: 'all 0.2s' }}>
-                     {isDispatching ? 'Commencing Dispatch...' : 'Dispatch Live QRT Unit'}
-                   </button>
-                 </>
-              )}
+              {/* Person count big display */}
+              <div style={{ textAlign: 'center', padding: '1rem 0' }}>
+                <div style={{ fontSize: '3rem', fontFamily: 'Space Grotesk', fontWeight: 'bold', color: liveDetection ? densityColor[liveDetection.density_level] : 'var(--text-muted)' }}>
+                  {liveDetection ? liveDetection.person_count : '0'}
+                </div>
+                <div style={{ fontSize: '0.625rem', textTransform: 'uppercase', color: 'var(--text-muted)', letterSpacing: '0.2em' }}>
+                  Persons Detected
+                </div>
+              </div>
             </div>
           </div>
 
-          <div className="glass-card" style={{ padding: '1.5rem' }}>
-            <h3 style={{ fontSize: '0.75rem', fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: '0.1em', color: 'var(--text-main)', marginBottom: '1rem' }}>Live Surveillance</h3>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
-              
-              <div style={{ aspectRatio: '16/9', background: '#000', position: 'relative', overflow: 'hidden' }}>
-                <img style={{ width: '100%', height: '100%', objectFit: 'cover', filter: 'grayscale(60%)' }} src="https://lh3.googleusercontent.com/aida-public/AB6AXuArWrgxpUa9k4xUm33H7MNkFMmGNWhqwVaDmqhxSq2B8kmcPD8jGdXAZ5_1SbWFu8h90XSvHGaRUJHILfmjrIA4GYv5KzImPO4zYhwtOk5xgPAWa9mbCzt7zbU2QokfSJw0wpIRYcpjliEqYTNot1CcinwUP8VxmO0R4d_Hwc2JZC8dzrQp1_9b0uivj4fn0VaG7JX-QoEePvWyjrbWKaRMHt7Sj8m3hazdSrP8flEP1quhnqGi2FbBXecWlH1iWlRxY1jG7cHoenzq" alt="CCTV 1" />
-                <div style={{ position: 'absolute', top: 4, left: 4, background: 'rgba(0,0,0,0.6)', padding: '2px 4px', fontSize: '8px', color: 'white', fontFamily: 'monospace' }}>CAM-041 MG RD</div>
-              </div>
-              
-              <div style={{ aspectRatio: '16/9', background: '#000', position: 'relative', overflow: 'hidden' }}>
-                <img style={{ width: '100%', height: '100%', objectFit: 'cover', filter: 'grayscale(60%)' }} src="https://lh3.googleusercontent.com/aida-public/AB6AXuDGHv33KtAqptftpvQxOhPl9zLn3KYTQcZrEP55u9uoWSMxq1b7RKFF07E11_A250IxyinQ_x2QQBqAHVGiCqUgSYiyapwgjBIXXKPlIsIrV_N6trxjlvLaZM7h6SpqUces_y0v7UfplCXOBC-0Jw4nMMrdxv3-cH5uIt9PQL6vUKYR_Gz9lw2j2XHUzdCq3nWWhBPqtmm2iqTE17k-ZEnpmgwGtFAzB0Iu8RkcTlgIjaQRe92Sz0SZWNeFV9TdhIesN61Ww9pBfRq8" alt="CCTV 2" />
-                <div style={{ position: 'absolute', top: 4, left: 4, background: 'rgba(0,0,0,0.6)', padding: '2px 4px', fontSize: '8px', color: 'white', fontFamily: 'monospace' }}>CAM-082 BRG RD</div>
-              </div>
-              
-              <div style={{ aspectRatio: '16/9', background: '#000', position: 'relative', overflow: 'hidden' }}>
-                <img style={{ width: '100%', height: '100%', objectFit: 'cover', filter: 'grayscale(60%)' }} src="https://lh3.googleusercontent.com/aida-public/AB6AXuBCMbVzdQvtXIwcRd9c6vRHi-9GB-9V10wRdJQ7AyCAEPEnhsrDEAq6eAzGBK9StLVXAc84KlVYBXxDzpqbWiwmIyhcW7k7MgEGWxHZ7MlcNMGNuloCjqHnQUE4YuSyt5zjFNY8dPUmoO6yyhj66BLOQm9AdtPbwWsuD0474FMhDcluzYEAkxtrmZTJSleh6DNsfU8cxLzeYjLHtIlfa4mX58ryl1VfEsyqHHBFSTLaf1rHEWjed151hAxnHynP_v-ke_tXtiynxOnQ" alt="CCTV 3" />
-                <div style={{ position: 'absolute', top: 4, left: 4, background: 'rgba(0,0,0,0.6)', padding: '2px 4px', fontSize: '8px', color: 'white', fontFamily: 'monospace' }}>CAM-015 CHR ST</div>
-              </div>
-
-              <div style={{ aspectRatio: '16/9', background: '#000', position: 'relative', overflow: 'hidden' }}>
-                <img style={{ width: '100%', height: '100%', objectFit: 'cover', filter: 'grayscale(60%)' }} src="https://lh3.googleusercontent.com/aida-public/AB6AXuBJYIlxunZf3Tt6e68Q0IT6eLR7oI63DWE5q4ccQmLqxM5MD9eZynofNeEyhqmi9N5fR6u-5385F6sUEEeOodnLugrDvWbNfj_QZNVti1PVXLIvApNVPPpazDYuFvUf5bAjzn8qtwEpTdsEI9RkuAh5OZh0MBtpzxz1dpw0WXCmWVxbRP92lOaUxBgv4I0IMy00fV6xySKrZQX4YiEeh2lshGZmsdTw-XoTEjsfz8RBgc63iomMkclNUu4OrlcxTcjUFN1T1iIZe9mv" alt="CCTV 4" />
-                <div style={{ position: 'absolute', top: 4, left: 4, background: 'rgba(0,0,0,0.6)', padding: '2px 4px', fontSize: '8px', color: 'white', fontFamily: 'monospace' }}>CAM-112 METRO</div>
-              </div>
-              
+          {/* Live Station Dispatch Network / Simulation */}
+          <div className="glass-card" style={{ padding: '1.5rem', border: latestBroadcast ? '1px solid var(--danger)' : '1px solid rgba(0,218,243,0.3)', position: 'relative', overflow: 'hidden' }}>
+            <div style={{ position: 'absolute', top: 0, left: 0, width: '2rem', height: '2px', background: latestBroadcast ? 'var(--danger)' : 'var(--primary)', transition: 'all 0.3s' }}></div>
+            <h3 style={{ fontSize: '0.75rem', fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: '0.1em', color: latestBroadcast ? '#fca5a5' : 'var(--primary)', marginBottom: '1rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span>📡 Station Broadcast Net</span>
+              {latestBroadcast && <span style={{ fontSize:'0.5rem', padding:'2px 6px', background:'red', color:'white', borderRadius:'4px', animation:'pulse 1s infinite' }}>LIVE TRANSMISSION</span>}
+            </h3>
+            
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+              {latestBroadcast ? (
+                 <div style={{ background: '#0a0a0a', padding: '1rem', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '4px', fontFamily: 'monospace', fontSize: '0.7rem' }}>
+                   <div style={{ color: '#ff4444', marginBottom: '8px', fontWeight: 'bold' }}>
+                     [SYSTEM] Initiating emergency broadcast protocol...
+                   </div>
+                   
+                   {latestBroadcast.log.map((line, idx) => {
+                     // Parse color based on content
+                     let color = '#a3a3a3'; // default gray
+                     if (line.includes('AUTO-BROADCAST:')) color = '#facc15'; // yellow
+                     else if (line.includes('CRITICAL')) color = '#ef4444'; // red
+                     else if (line.includes('ACKNOWLEDGED')) color = '#4ade80'; // green
+                     
+                     return (
+                       <div key={idx} style={{ 
+                         color: color, 
+                         margin: '4px 0', 
+                         animation: `fadeIn 0.3s ease-in-out ${idx * 0.4}s both` 
+                       }}>
+                         {line}
+                       </div>
+                     );
+                   })}
+                 </div>
+              ) : (
+                 <div style={{ padding: '1.5rem', textAlign: 'center', background: 'rgba(0,0,0,0.2)', borderRadius: '4px', border: '1px dashed rgba(255,255,255,0.1)' }}>
+                   <p style={{ margin: 0, fontSize: '0.75rem', color: 'var(--text-muted)' }}>Network standby.</p>
+                   <p style={{ margin: '4px 0 0 0', fontSize: '0.65rem', color: 'rgba(255,255,255,0.3)' }}>Waiting for high-density trigger to engage automated dispatch protocol.</p>
+                 </div>
+              )}
             </div>
           </div>
           

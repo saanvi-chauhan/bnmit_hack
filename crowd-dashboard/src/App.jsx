@@ -5,30 +5,64 @@ import './index.css';
 import DashboardGrid from './components/DashboardGrid';
 import HotspotMap from './components/HotspotMap';
 import StrategyPanel from './components/StrategyPanel';
+import GateMonitor from './components/GateMonitor';
 
 function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [activeAlerts, setActiveAlerts] = useState([]);
+  const [liveDetection, setLiveDetection] = useState(null);
+  const [latestBroadcast, setLatestBroadcast] = useState(null);
 
   useEffect(() => {
-    const ws = new WebSocket('ws://localhost:8000/ws/live-updates');
-    
-    ws.onmessage = (event) => {
-      const data = JSON.parse(event.data);
-      if (data.type === 'surge_alert') {
-        setActiveAlerts(prev => {
-          const newAlerts = [data, ...prev].slice(0, 5);
-          return newAlerts;
-        });
+    let ws;
+    let reconnectTimer;
+
+    const connect = () => {
+      ws = new WebSocket('ws://localhost:8000/ws/live-updates');
+      
+      ws.onmessage = (event) => {
+        const data = JSON.parse(event.data);
         
-        // Auto-remove alert after 10 seconds for demo purposes
-        setTimeout(() => {
-           setActiveAlerts(prev => prev.filter(a => a !== data));
-        }, 10000);
-      }
+        if (data.type === 'live_detection') {
+          // Real YOLO data — update live detection state
+          setLiveDetection(data);
+        }
+        
+        if (data.type === 'surge_alert') {
+          setActiveAlerts(prev => {
+            const newAlerts = [data, ...prev].slice(0, 5);
+            return newAlerts;
+          });
+          
+          // Auto-remove alert after 10 seconds
+          setTimeout(() => {
+             setActiveAlerts(prev => prev.filter(a => a !== data));
+          }, 10000);
+        }
+
+        if (data.type === 'broadcast_alert') {
+          setLatestBroadcast(data);
+          // Keep broadcast visible for 15 seconds
+          setTimeout(() => setLatestBroadcast(null), 15000);
+        }
+      };
+
+      ws.onclose = () => {
+        console.log('WebSocket closed, reconnecting in 3s...');
+        reconnectTimer = setTimeout(connect, 3000);
+      };
+
+      ws.onerror = () => {
+        ws.close();
+      };
     };
 
-    return () => ws.close();
+    connect();
+
+    return () => {
+      if (ws) ws.close();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+    };
   }, []);
 
   return (
@@ -54,6 +88,10 @@ function App() {
           <div className={`nav-item ${activeTab === 'strategy' ? 'active' : ''}`} onClick={() => setActiveTab('strategy')}>
             <Users size={20} />
             <span>Resource Strategy</span>
+          </div>
+          <div className={`nav-item ${activeTab === 'gate' ? 'active' : ''}`} onClick={() => setActiveTab('gate')}>
+            <ShieldAlert size={20} />
+            <span>Gate Monitor</span>
           </div>
         </nav>
 
@@ -89,6 +127,13 @@ function App() {
             <p className="text-muted">Real-time Bengaluru crowd monitoring and analysis</p>
           </div>
           <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
+            {/* YOLO Status Badge */}
+            {liveDetection && (
+              <div className="badge badge-success" style={{ gap: '6px' }}>
+                <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#10b981', animation: 'pulse 1.5s infinite' }}></span>
+                YOLO ACTIVE — {liveDetection.person_count} persons
+              </div>
+            )}
             <div className={`badge ${activeAlerts.length > 0 ? 'badge-danger' : 'badge-success'}`}>
               <span 
                 style={{ width: 8, height: 8, borderRadius: '50%', background: activeAlerts.length > 0 ? '#ef4444' : '#10b981' }} 
@@ -111,9 +156,10 @@ function App() {
           </div>
         </header>
 
-        {activeTab === 'dashboard' && <DashboardGrid activeAlerts={activeAlerts} />}
+        {activeTab === 'dashboard' && <DashboardGrid activeAlerts={activeAlerts} liveDetection={liveDetection} latestBroadcast={latestBroadcast} />}
         {activeTab === 'map' && <HotspotMap activeAlerts={activeAlerts} />}
         {activeTab === 'strategy' && <StrategyPanel />}
+        {activeTab === 'gate' && <GateMonitor />}
         
       </main>
     </div>

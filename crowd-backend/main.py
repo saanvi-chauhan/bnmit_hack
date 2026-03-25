@@ -1,11 +1,14 @@
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 import asyncio
 import random
 import json
 import joblib
 from pydantic import BaseModel
 import os
+
+from detection import CrowdDetector, GateTracker
 
 app = FastAPI(title="Bengaluru Crowd Management API")
 
@@ -45,6 +48,108 @@ import urllib.parse
 import json
 
 GOOGLE_MAPS_API_KEY = "AIzaSyABBjCZkcODLrGPH8Kjivc3CEaF2TnpQuQ"
+
+# ========================
+# YOLO Crowd Detection 
+# ========================
+detector = None  # Will be initialized on demand
+
+@app.post("/detection/start")
+def start_detection(
+    source: str = Query(default="0", description="0 for webcam, path to video file, or RTSP URL"),
+    confidence: float = Query(default=0.35, description="YOLO confidence threshold")
+):
+    """Start the YOLO crowd detection on a given source."""
+    global detector
+    
+    if detector and detector.running:
+        return {"status": "already_running", "message": "Detection is already active.", **detector.get_status()}
+    
+    # Convert "0" string to int 0 for webcam
+    actual_source = int(source) if source.isdigit() else source
+    
+    detector = CrowdDetector(source=actual_source, confidence=confidence)
+    detector.start()
+    
+    return {"status": "started", "source": str(actual_source), "message": "YOLO detection started!"}
+
+@app.post("/detection/stop")
+def stop_detection():
+    """Stop the YOLO crowd detection."""
+    global detector
+    if detector:
+        detector.stop()
+        detector = None
+        return {"status": "stopped", "message": "Detection stopped."}
+    return {"status": "not_running", "message": "No detection was running."}
+
+@app.get("/detection/status")
+def detection_status():
+    """Get current YOLO detection status (person count, density, fps)."""
+    if detector and detector.running:
+        return {"status": "running", **detector.get_status()}
+    return {"status": "not_running", "person_count": 0, "density_level": "N/A"}
+
+@app.get("/detection/video-feed")
+def video_feed():
+    """Live MJPEG video stream of YOLO-annotated frames."""
+    def generate_frames():
+        while detector and detector.running:
+            frame = detector.get_frame()
+            if frame:
+                yield (
+                    b"--frame\r\n"
+                    b"Content-Type: image/jpeg\r\n\r\n" + frame + b"\r\n"
+                )
+            import time
+            time.sleep(0.05)  # ~20fps max stream rate
+    
+    return StreamingResponse(
+        generate_frames(),
+        media_type="multipart/x-mixed-replace; boundary=frame"
+    )
+
+# ========================
+# Tracker Component Endpoints
+# ========================
+gate_tracker = None
+
+@app.post("/gate/start")
+def start_gate_tracking(source: str = Query(default="0", description="Source for gate tracking"), line_y: int = Query(default=300)):
+    global gate_tracker
+    if gate_tracker and gate_tracker.running:
+        return {"status": "already_running"}
+    actual_source = int(source) if source.isdigit() else source
+    gate_tracker = GateTracker(source=actual_source, line_y=line_y)
+    gate_tracker.start()
+    return {"status": "started"}
+
+@app.post("/gate/stop")
+def stop_gate_tracking():
+    global gate_tracker
+    if gate_tracker:
+        gate_tracker.stop()
+        gate_tracker = None
+        return {"status": "stopped"}
+    return {"status": "not_running"}
+
+@app.get("/gate/status")
+def gate_status():
+    if gate_tracker and gate_tracker.running:
+        return {"status": "running", **gate_tracker.get_status()}
+    return {"status": "not_running", "counts": {}}
+
+@app.get("/gate/video-feed")
+def gate_video_feed():
+    def generate_frames():
+        while gate_tracker and gate_tracker.running:
+            frame = gate_tracker.get_frame()
+            if frame:
+                yield (b"--frame\r\n" b"Content-Type: image/jpeg\r\n\r\n" + frame + b"\r\n")
+            import time
+            time.sleep(0.05)
+    return StreamingResponse(generate_frames(), media_type="multipart/x-mixed-replace; boundary=frame")
+
 
 def get_live_traffic_multiplier(destination: str):
     """
@@ -93,24 +198,213 @@ def get_live_traffic(location: str):
 def root():
     return {"message": "Welcome to the Bengaluru Crowd Management Platform API"}
 
-# WebSocket Endpoint for Live Updates
+# Density-based alert configuration
+DENSITY_ALERTS = {
+    "LOW": {
+        "severity": "normal",
+        "color": "green",
+        "message": "Normal crowd levels — no action required.",
+        "actions": ["Standard patrols active", "All sectors clear"]
+    },
+    "MEDIUM": {
+        "severity": "moderate",
+        "color": "yellow",
+        "message": "Moderate crowd build-up detected — monitor closely.",
+        "actions": ["Increase patrol frequency", "Alert nearby traffic police", "Monitor CCTV feeds actively"]
+    },
+    "HIGH": {
+        "severity": "high",
+        "color": "orange",
+        "message": "HIGH crowd density — potential risk zone!",
+        "actions": ["Deploy additional traffic police", "Activate crowd control barriers", "Alert medical units on standby", "Prepare evacuation routes"]
+    },
+    "CRITICAL": {
+        "severity": "critical",
+        "color": "red",
+        "message": "CRITICAL OVERCROWDING — Immediate intervention needed!",
+        "actions": ["Deploy riot control units", "Dispatch QRT immediately", "Activate PA system for crowd dispersal", "Alert all nearby hospitals", "Open emergency evacuation corridors"]
+    }
+}
+
+POLICE_STATIONS = [
+    "Cubbon Park Police Station", "Ashok Nagar Police Station", "Halasuru Police Station",
+    "Indiranagar Police Station", "Koramangala Police Station", "Basavanagudi Police Station"
+]
+
+FIRE_STATIONS = [
+    "High Grounds Fire Station", "Mayo Hall Fire Station", "Jayanagar Fire Station"
+]
+
+def generate_station_broadcast(location: str, density: str):
+    """Generates a simulated broadcast log to nearby stations."""
+    import time
+    timestamp = time.strftime('%H:%M:%S')
+    
+    stations_contacted = random.sample(POLICE_STATIONS, 2) + random.sample(FIRE_STATIONS, 1) + ["Bowring Hospital", "Victoria Hospital"]
+    random.shuffle(stations_contacted)
+    
+    log = []
+    log.append(f"> [{timestamp}] AUTO-BROADCAST: {density} DENSITY AT {location.upper()}")
+    
+    for i, station in enumerate(stations_contacted[:3]):  # Show top 3 fastest responses
+        eta = random.randint(3, 8)
+        log.append(f"> [{timestamp}] {station} ... ACKNOWLEDGED (ETA: {eta} mins)")
+        
+    return log
+
+# WebSocket Endpoint for Live Updates — POWERED BY YOLO WITH DENSITY-BASED ALERTS
 @app.websocket("/ws/live-updates")
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
+    previous_density = "LOW"
+    alert_cooldowns = {"MEDIUM": 0, "HIGH": 0, "CRITICAL": 0}  # cooldown counters
+    tick = 0
+    
     try:
         while True:
-            # Simulate a surge in a random hotspot occasionally
-            if random.random() < 0.3:  # 30% chance every 5 seconds
-                surge_data = {
-                    "type": "surge_alert",
-                    "location": random.choice(HOTSPOTS),
-                    "crowd_density": random.randint(300, 1000), # highly crowded
-                    "severity": random.choice(["high", "critical"]),
-                    "message": "Sudden crowd surge detected!"
-                }
-                await websocket.send_text(json.dumps(surge_data))
+            tick += 1
             
-            await asyncio.sleep(5)
+            if detector and detector.running:
+                # ===== REAL YOLO DATA =====
+                status = detector.get_status()
+                count = status["person_count"]
+                density = status["density_level"]
+                alert_config = DENSITY_ALERTS.get(density, DENSITY_ALERTS["LOW"])
+                
+                # Always send live status update with density info
+                live_data = {
+                    "type": "live_detection",
+                    "person_count": count,
+                    "density_level": density,
+                    "fps": status["fps"],
+                    "source": status["source"],
+                    "severity": alert_config["severity"],
+                    "alert_color": alert_config["color"],
+                    "status_message": alert_config["message"],
+                    "recommended_actions": alert_config["actions"]
+                }
+                await websocket.send_text(json.dumps(live_data))
+                
+                # Decrement cooldowns
+                for key in alert_cooldowns:
+                    if alert_cooldowns[key] > 0:
+                        alert_cooldowns[key] -= 1
+                
+                # === DENSITY-BASED SURGE ALERTS ===
+                
+                # Alert when density ESCALATES (changes to a higher level)
+                density_order = ["LOW", "MEDIUM", "HIGH", "CRITICAL"]
+                prev_idx = density_order.index(previous_density) if previous_density in density_order else 0
+                curr_idx = density_order.index(density) if density in density_order else 0
+                
+                if curr_idx > prev_idx:
+                    # Density escalated! Send alert
+                    location = random.choice(HOTSPOTS)
+                    surge_data = {
+                        "type": "surge_alert",
+                        "location": location,
+                        "crowd_density": count,
+                        "severity": alert_config["severity"],
+                        "message": f"⚠ {alert_config['message']} ({count} persons detected)",
+                        "real_count": count,
+                        "density_level": density,
+                        "recommended_actions": alert_config["actions"],
+                        "alert_type": "escalation",
+                        "transition": f"{previous_density} → {density}"
+                    }
+                    await websocket.send_text(json.dumps(surge_data))
+                    
+                    if density in ["HIGH", "CRITICAL"]:
+                        # Send Automated Broadcast to Simulation UI
+                        broadcast_data = {
+                            "type": "broadcast_alert",
+                            "location": location,
+                            "density": density,
+                            "log": generate_station_broadcast(location, density)
+                        }
+                        await websocket.send_text(json.dumps(broadcast_data))
+                        
+                    alert_cooldowns[density] = 15  # 30 second cooldown (15 ticks * 2s)
+                
+                # Continuous alerts for HIGH/CRITICAL (with cooldown to avoid spam)
+                elif density == "CRITICAL" and alert_cooldowns["CRITICAL"] <= 0:
+                    location = random.choice(HOTSPOTS)
+                    surge_data = {
+                        "type": "surge_alert",
+                        "location": location,
+                        "crowd_density": count,
+                        "severity": "critical",
+                        "message": f"🚨 CRITICAL: {count} persons detected! Immediate action required!",
+                        "real_count": count,
+                        "density_level": "CRITICAL",
+                        "recommended_actions": DENSITY_ALERTS["CRITICAL"]["actions"],
+                        "alert_type": "sustained_critical"
+                    }
+                    await websocket.send_text(json.dumps(surge_data))
+                    
+                    broadcast_data = {
+                        "type": "broadcast_alert",
+                        "location": location,
+                        "density": density,
+                        "log": generate_station_broadcast(location, density)
+                    }
+                    await websocket.send_text(json.dumps(broadcast_data))
+                    
+                    alert_cooldowns["CRITICAL"] = 10  # 20 second cooldown
+                
+                elif density == "HIGH" and alert_cooldowns["HIGH"] <= 0:
+                    location = random.choice(HOTSPOTS)
+                    surge_data = {
+                        "type": "surge_alert",
+                        "location": location,
+                        "crowd_density": count,
+                        "severity": "high",
+                        "message": f"⚠ HIGH density persists: {count} persons in zone",
+                        "real_count": count,
+                        "density_level": "HIGH",
+                        "recommended_actions": DENSITY_ALERTS["HIGH"]["actions"],
+                        "alert_type": "sustained_high"
+                    }
+                    await websocket.send_text(json.dumps(surge_data))
+                    alert_cooldowns["HIGH"] = 15  # 30 second cooldown
+                
+                # Alert when density DE-ESCALATES (good news)
+                elif curr_idx < prev_idx and previous_density in ["HIGH", "CRITICAL"]:
+                    surge_data = {
+                        "type": "surge_alert",
+                        "location": random.choice(HOTSPOTS),
+                        "crowd_density": count,
+                        "severity": "resolved",
+                        "message": f"✅ Crowd dispersing: {previous_density} → {density} ({count} persons)",
+                        "real_count": count,
+                        "density_level": density,
+                        "recommended_actions": ["Continue monitoring", "Maintain standby positions"],
+                        "alert_type": "de_escalation",
+                        "transition": f"{previous_density} → {density}"
+                    }
+                    await websocket.send_text(json.dumps(surge_data))
+                
+                previous_density = density
+            else:
+                # ===== FALLBACK: Simulated data when YOLO is not running =====
+                if random.random() < 0.3:
+                    sim_count = random.randint(5, 80)
+                    sim_density = "CRITICAL" if sim_count >= 50 else "HIGH" if sim_count >= 25 else "MEDIUM" if sim_count >= 10 else "LOW"
+                    sim_config = DENSITY_ALERTS.get(sim_density, DENSITY_ALERTS["LOW"])
+                    surge_data = {
+                        "type": "surge_alert",
+                        "location": random.choice(HOTSPOTS),
+                        "crowd_density": sim_count,
+                        "severity": sim_config["severity"],
+                        "message": f"{sim_config['message']} (Simulated: {sim_count} persons)",
+                        "real_count": sim_count,
+                        "density_level": sim_density,
+                        "recommended_actions": sim_config["actions"],
+                        "alert_type": "simulated"
+                    }
+                    await websocket.send_text(json.dumps(surge_data))
+            
+            await asyncio.sleep(2)
     except WebSocketDisconnect:
         print("Client disconnected")
 
@@ -155,7 +449,6 @@ def predict_crowd(req: PredictionRequest):
         # Override and compound the requested traffic volume if the API detects massive live city delays
         final_traffic_volume = req.traffic_volume
         if multiplier > 1.1:
-            # If traffic takes 50% longer (1.5x), the volume is compounded significantly
             final_traffic_volume = int(req.traffic_volume * (multiplier ** 2))
             print(f">>> GOOGLE MAPS DETECTED TRAFFIC DELAY: Multiplier = {multiplier:.2f}x! Scaling Traffic from {req.traffic_volume} to {final_traffic_volume}")
 
@@ -175,7 +468,6 @@ def predict_crowd(req: PredictionRequest):
                         "feature": name,
                         "impact": float(sv[i])
                     })
-                # Sort by highest absolute impact
                 shap_data = sorted(shap_data, key=lambda x: abs(x["impact"]), reverse=True)
             except Exception as e:
                 import traceback
@@ -205,14 +497,13 @@ MEDICAL_BASES = [
   { "id": 'H3', "name": 'Victoria Hospital', "lat": 12.9580, "lng": 77.5710, "contact": '080-2670-1150' },
   { "id": 'H4', "name": 'St John Medical College', "lat": 12.9304, "lng": 77.6189, "contact": '080-2206-5000' },
   { "id": 'H5', "name": 'Chinmaya Mission Hospital', "lat": 12.9782, "lng": 77.6385, "contact": '080-2528-0461' },
-  { "id": 'H6', "name": 'Manipal Hospital', "lat": 12.9591, "lng": 77.6407, "contact": '080-2502-4444' },
+  { "id": 'H6', "name": 'Manipal Hospital', "lat": 12.9591, "lng": 77.6407, "contact": '080-4502-4444' },
   { "id": 'H7', "name": 'Apollo Cradle', "lat": 12.9351, "lng": 77.6245, "contact": '080-4030-2222' },
   { "id": 'H8', "name": 'NIMHANS', "lat": 12.9377, "lng": 77.5947, "contact": '080-2699-5000' },
 ]
 
 @app.post("/allocate-resources")
 def allocate_resources(req: AllocationRequest):
-    # Determine split
     if req.severity == "critical":
         traffic_police = int(req.total_personnel * 0.3)
         riot_control = int(req.total_personnel * 0.4)
@@ -226,11 +517,9 @@ def allocate_resources(req: AllocationRequest):
         riot_control = int(req.total_personnel * 0.1)
         medical_response = req.total_personnel - traffic_police - riot_control
         
-    # Generate scatter points for personnel
     deployments = []
     base_lat, base_lng = HOTSPOTS_COORDS.get(req.location, [12.9716, 77.5946])
     
-    # helper for scattering points randomly within ~500m
     def scatter(lat, lng):
         r = 0.005 * math.sqrt(random.random())
         theta = random.random() * 2 * math.pi
@@ -248,11 +537,9 @@ def allocate_resources(req: AllocationRequest):
             })
             pid += 1
 
-    # Generate ambulance locations on the perimeter
     ambulances = []
     amb_count = 5 if req.severity == "critical" else 3 if req.severity == "high" else 1
     for i in range(1, amb_count + 1):
-        # Slightly larger radius for emergency staging areas
         r = 0.008 * math.sqrt(random.random())
         theta = random.random() * 2 * math.pi
         ambulances.append({
@@ -263,7 +550,7 @@ def allocate_resources(req: AllocationRequest):
         })
         
     def haversine(lat1, lon1, lat2, lng2):
-        R = 6371  # Earth radius in kilometers
+        R = 6371
         dLat = math.radians(lat2 - lat1)
         dLon = math.radians(lng2 - lon1)
         a = math.sin(dLat/2) * math.sin(dLat/2) + \
@@ -275,7 +562,7 @@ def allocate_resources(req: AllocationRequest):
     nearest_hospitals = []
     for h in MEDICAL_BASES:
         dist = haversine(base_lat, base_lng, h["lat"], h["lng"])
-        eta = max(1, int((dist / 30) * 60)) # assuming 30km/h
+        eta = max(1, int((dist / 30) * 60))
         nearest_hospitals.append({
             "name": h["name"],
             "contact": h["contact"],
@@ -308,7 +595,6 @@ class DispatchRequest(BaseModel):
 def dispatch_qrt(req: DispatchRequest):
     base_lat, base_lng = HOTSPOTS_COORDS.get(req.location, [12.9716, 77.5946])
     
-    # Tracking dynamic rapid support base
     base = random.choice(MEDICAL_BASES)
     
     def haversine(lat1, lon1, lat2, lng2):
@@ -322,7 +608,7 @@ def dispatch_qrt(req: DispatchRequest):
         return R * c
         
     dist = haversine(base_lat, base_lng, base["lat"], base["lng"])
-    eta = max(1, int((dist / 40) * 60)) # Quick Response Vehicles cutting through traffic
+    eta = max(1, int((dist / 40) * 60))
     
     return {
         "status": "DISPATCHED",
