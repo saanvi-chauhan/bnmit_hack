@@ -1,4 +1,4 @@
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 import asyncio
@@ -7,8 +7,13 @@ import json
 import joblib
 from pydantic import BaseModel
 import os
+import shutil
 
 from detection import CrowdDetector, GateTracker
+
+# Create uploads directory for video files
+UPLOADS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads")
+os.makedirs(UPLOADS_DIR, exist_ok=True)
 
 app = FastAPI(title="Bengaluru Crowd Management API")
 
@@ -53,6 +58,14 @@ GOOGLE_MAPS_API_KEY = "AIzaSyABBjCZkcODLrGPH8Kjivc3CEaF2TnpQuQ"
 # YOLO Crowd Detection 
 # ========================
 detector = None  # Will be initialized on demand
+
+@app.post("/detection/upload-video")
+async def upload_detection_video(file: UploadFile = File(...)):
+    """Upload a video file for crowd detection."""
+    file_path = os.path.join(UPLOADS_DIR, f"detection_{file.filename}")
+    with open(file_path, "wb") as f:
+        shutil.copyfileobj(file.file, f)
+    return {"status": "uploaded", "path": file_path, "filename": file.filename}
 
 @app.post("/detection/start")
 def start_detection(
@@ -113,6 +126,14 @@ def video_feed():
 # Tracker Component Endpoints
 # ========================
 gate_tracker = None
+
+@app.post("/gate/upload-video")
+async def upload_gate_video(file: UploadFile = File(...)):
+    """Upload a video file for gate tracking."""
+    file_path = os.path.join(UPLOADS_DIR, f"gate_{file.filename}")
+    with open(file_path, "wb") as f:
+        shutil.copyfileobj(file.file, f)
+    return {"status": "uploaded", "path": file_path, "filename": file.filename}
 
 @app.post("/gate/start")
 def start_gate_tracking(source: str = Query(default="0", description="Source for gate tracking"), line_y: int = Query(default=300)):

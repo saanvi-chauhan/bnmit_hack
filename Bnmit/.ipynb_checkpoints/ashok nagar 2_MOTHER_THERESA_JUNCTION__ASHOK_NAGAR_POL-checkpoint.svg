@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 560" width="900" height="560" font-family="Segoe UI,Arial,sans-serif">
+<rect width="900" height="560" fill="#1a1a2e"/>
+<rect x="392" y="222" width="116" height="116" fill="#2d2d44" stroke="#546e7a" stroke-width="1"/>
+<rect x="396" y="257" width="108" height="46" rx="6" fill="#263238" stroke="#546e7a" stroke-width="1.5"/>
+<text x="450" y="276" text-anchor="middle" fill="#e8eaf6" font-size="11" font-weight="700">MOTHER THERESA JUNCTION</text>
+<text x="450" y="291" text-anchor="middle" fill="#78909c" font-size="9">Junction</text>
+<rect x="422" y="308" width="56" height="16" rx="8" fill="#1565c0"/>
+<text x="450" y="320" text-anchor="middle" fill="white" font-size="9" font-weight="600">Ped: 0s</text>
+<text x="450" y="22" text-anchor="middle" fill="#e8eaf6" font-size="13" font-weight="700">MOTHER THERESA JUNCTION</text>
+<text x="450" y="37" text-anchor="middle" fill="#78909c" font-size="9">FIXED Signal</text>
+<rect x="16" y="432" width="215" height="116" rx="6" fill="#263238" stroke="#546e7a" stroke-width="1" opacity="0.95"/>
+<text x="26" y="449" fill="#e8eaf6" font-size="11" font-weight="700">Phase summary</text>
+<rect x="738" y="472" width="145" height="66" rx="6" fill="#263238" stroke="#546e7a" stroke-width="1" opacity="0.95"/>
+<text x="810" y="492" text-anchor="middle" fill="#90a4ae" font-size="10">Cycle time</text>
+<text x="810" y="522" text-anchor="middle" fill="#e8eaf6" font-size="26" font-weight="700">—s</text>
+</svg>

@@ -1,17 +1,52 @@
 import React, { useState, useEffect, useRef } from 'react';
 
 export default function GateMonitor() {
-  const [gateSource, setGateSource] = useState('0');
   const [lineY, setLineY] = useState(300);
   const [gateRunning, setGateRunning] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
   const [counts, setCounts] = useState({});
+  const [uploadedFile, setUploadedFile] = useState(null);
+  const [uploadedPath, setUploadedPath] = useState(null);
+  const [isUploading, setIsUploading] = useState(false);
   const pollRef = useRef(null);
+  const fileInputRef = useRef(null);
+
+  const handleFileSelect = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    
+    setIsUploading(true);
+    setUploadedFile(file.name);
+    
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      
+      const res = await fetch('http://localhost:8000/gate/upload-video', {
+        method: 'POST',
+        body: formData
+      });
+      const data = await res.json();
+      if (data.status === 'uploaded') {
+        setUploadedPath(data.path);
+      }
+    } catch (e) {
+      console.error(e);
+      alert("Failed to upload video file");
+      setUploadedFile(null);
+    } finally {
+      setIsUploading(false);
+    }
+  };
 
   const handleStart = async () => {
+    if (!uploadedPath) {
+      alert("Please upload a video file first!");
+      return;
+    }
     setIsStarting(true);
     try {
-      const res = await fetch(`http://localhost:8000/gate/start?source=${encodeURIComponent(gateSource)}&line_y=${lineY}`, { method: 'POST' });
+      const res = await fetch(`http://localhost:8000/gate/start?source=${encodeURIComponent(uploadedPath)}&line_y=${lineY}`, { method: 'POST' });
       const data = await res.json();
       if (data.status === 'started' || data.status === 'already_running') {
         setGateRunning(true);
@@ -78,20 +113,47 @@ export default function GateMonitor() {
             </h3>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+              
+              {/* File Upload Area */}
+              <input 
+                type="file" 
+                ref={fileInputRef}
+                accept="video/*"
+                onChange={handleFileSelect}
+                style={{ display: 'none' }}
+              />
+              
               <div>
                 <label style={{ fontSize: '0.65rem', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Video Source</label>
-                <input
-                  type="text"
-                  value={gateSource}
-                  onChange={(e) => setGateSource(e.target.value)}
-                  disabled={gateRunning}
-                  placeholder="0 = Webcam, or video file path"
+                <div 
+                  onClick={() => !gateRunning && fileInputRef.current?.click()}
                   style={{
-                    width: '100%', padding: '0.5rem 0.75rem', background: 'rgba(0,0,0,0.3)',
-                    border: '1px solid var(--outline-variant)', color: 'var(--text-main)',
-                    fontFamily: 'monospace', fontSize: '0.75rem', outline: 'none', boxSizing: 'border-box'
+                    padding: '0.75rem',
+                    background: uploadedFile ? 'rgba(16,185,129,0.08)' : 'rgba(0,0,0,0.3)',
+                    border: `2px dashed ${uploadedFile ? 'var(--success)' : 'var(--outline-variant)'}`,
+                    borderRadius: '8px',
+                    cursor: gateRunning ? 'not-allowed' : 'pointer',
+                    textAlign: 'center',
+                    transition: 'all 0.3s ease',
+                    opacity: gateRunning ? 0.5 : 1
                   }}
-                />
+                >
+                  {isUploading ? (
+                    <div>
+                      <p style={{ fontSize: '0.7rem', color: 'var(--primary)', margin: 0, fontWeight: 'bold' }}>⏳ Uploading video...</p>
+                    </div>
+                  ) : uploadedFile ? (
+                    <div>
+                      <p style={{ fontSize: '0.7rem', color: 'var(--success)', margin: 0, fontWeight: 'bold' }}>✅ {uploadedFile}</p>
+                      <p style={{ fontSize: '0.6rem', color: 'var(--text-muted)', margin: '0.25rem 0 0 0' }}>Click to change video</p>
+                    </div>
+                  ) : (
+                    <div>
+                      <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)', margin: 0, fontWeight: 'bold' }}>📁 Click to upload video file</p>
+                      <p style={{ fontSize: '0.6rem', color: 'var(--outline-variant)', margin: '0.25rem 0 0 0' }}>MP4, AVI, MKV supported</p>
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div>
@@ -112,12 +174,12 @@ export default function GateMonitor() {
               {!gateRunning ? (
                 <button
                   onClick={handleStart}
-                  disabled={isStarting}
+                  disabled={isStarting || !uploadedPath}
                   style={{
-                    padding: '0.6rem', background: 'var(--success)', color: 'white',
+                    padding: '0.6rem', background: uploadedPath ? 'var(--success)' : 'rgba(255,255,255,0.1)', color: 'white',
                     border: 'none', fontFamily: 'Space Grotesk', fontWeight: 'bold',
-                    fontSize: '0.7rem', textTransform: 'uppercase', cursor: 'pointer',
-                    opacity: isStarting ? 0.6 : 1
+                    fontSize: '0.7rem', textTransform: 'uppercase', cursor: uploadedPath ? 'pointer' : 'not-allowed',
+                    opacity: (isStarting || !uploadedPath) ? 0.5 : 1, borderRadius: '4px'
                   }}
                 >
                   {isStarting ? '⏳ Initializing...' : '▶ Start Gate Tracking'}
@@ -128,7 +190,7 @@ export default function GateMonitor() {
                   style={{
                     padding: '0.6rem', background: 'var(--danger)', color: 'white',
                     border: 'none', fontFamily: 'Space Grotesk', fontWeight: 'bold',
-                    fontSize: '0.7rem', textTransform: 'uppercase', cursor: 'pointer'
+                    fontSize: '0.7rem', textTransform: 'uppercase', cursor: 'pointer', borderRadius: '4px'
                   }}
                 >
                   ⏹ Stop Tracking
@@ -137,7 +199,7 @@ export default function GateMonitor() {
 
               <div style={{ fontSize: '0.625rem', color: gateRunning ? 'var(--success)' : 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <span style={{ width: 8, height: 8, borderRadius: '50%', background: gateRunning ? 'var(--success)' : 'var(--outline-variant)', display: 'inline-block' }}></span>
-                {gateRunning ? 'TRACKING ACTIVE — COUNTING CROSSINGS' : 'Standby — configure source and start'}
+                {gateRunning ? 'TRACKING ACTIVE — COUNTING CROSSINGS' : 'Standby — upload video and start'}
               </div>
             </div>
           </div>
